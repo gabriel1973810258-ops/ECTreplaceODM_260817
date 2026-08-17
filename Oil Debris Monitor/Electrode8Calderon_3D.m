@@ -1,0 +1,107 @@
+%% 本代码基于钟学长单表面成像修改
+clc
+clear
+close all
+
+epsilon0=8.854e-12;
+% background_epsilon=2.2;
+background_epsilon=0;
+%% 加载仿真数据
+addpath('D:\桌面\Oil Debris Monitor\mat');
+% savepath;
+
+load MetalAir7Electrode8.mat
+load EmptyElectrode8.mat
+
+delta_q=(q_measure-q_empty).';
+%% 准备三维复频域kvec和avec，频域中心参考点为原点
+%SingleSphere:0.8，1，0.05；
+Rt = 1.3;   %截断半径。
+Trunc_max = 2;   %k域最大半径。
+if Rt>Trunc_max
+    error('The runction radius Rt must be less than the maximum radius Trunc_max');
+end
+dk = 0.05;  %频域取点维度
+tmp = -Trunc_max+dk/2:dk:Trunc_max-dk/2;
+[X, Y] = meshgrid(tmp, tmp);
+node_k_cart = [X(:), Y(:)];
+R = sqrt(node_k_cart(:,1).^2 + node_k_cart(:,2).^2 );
+node_k_cart = node_k_cart(R <= Rt,:);   %取|k|<Rt的内点，舍弃|k|>Rt外点
+node_a_cart = [-node_k_cart(:,2),node_k_cart(:,1)];  %计算与k域点相互垂直的点,cart2sph返回的俯仰角与日常使用的不同
+% scatter3(node_k_cart(:,1),node_k_cart(:,2));%结点可视化
+kvec = node_k_cart;
+avec = node_a_cart;
+
+
+%% 加载电极位置坐标
+S = 1;
+excel_file = '二维电极坐标.xlsx';
+excel_sheet = '8电极坐标';
+
+% 读取Excel
+tbl = readtable(excel_file, ...
+    'Sheet', excel_sheet, ...
+    'VariableNamingRule', 'preserve');
+
+% 提取第2列(X)和第3列(Y)，共8个电极
+elecs = tbl{1:8, 2:3};
+
+% 数据有效性校验
+elecs(~isfinite(elecs)) = 0;
+
+% 电极数量
+N_elec = size(elecs,1);
+
+fprintf('成功读取%d个电极坐标\n', N_elec);
+
+
+%% 计算CGO解构成的矩阵E
+% E1=exp(1i*pi*(kvec*elecs.')+pi*(avec*elecs.'));  % exp(1i*pi*conj(k)*x)
+% E2=exp(1i*pi*(kvec*elecs.')-pi*(avec*elecs.'));  % exp(1i*pi*k*conj(x))
+%论文公式
+E1=exp(1i*pi*(kvec*elecs.')-pi*(avec*elecs.'));  % exp(1i*pi*conj(k)*x)
+E2=exp(1i*pi*(kvec*elecs.')+pi*(avec*elecs.'));  % exp(1i*pi*k*conj(x))
+
+
+
+%% 计算散射变换t(k)
+texp = S*diag(E1*delta_q*E2.');
+Fk   = (dk^3)*(1/(2*pi*pi))*texp./(kvec(:,1).^2 + kvec(:,2).^2 );
+%% 空间域取点，空间域取点中心为所有电极中心（0，0，1.5）
+dxvec = 0.02;
+[dx,dy] = deal(dxvec);
+lenx = 2;
+leny = 2;
+[X, Y] = meshgrid(-lenx/2+dx/2:dx:lenx/2-dx/2, -leny/2+dy/2:dy:leny/2-dy/2);
+xvec = [X(:), Y(:)];
+
+
+%% 傅里叶变换求解delta_sigma
+for i=1:length(xvec)
+    ee = exp(-2*pi*1i*(xvec(i,1)*kvec(:,1)+xvec(i,2)*kvec(:,2)));
+    recon(i,1)=sum(Fk.*ee);
+end
+delta_epsilon = -real(recon)/epsilon0;
+Relative_epsilon=background_epsilon+delta_epsilon;
+Relative_epsilon=Relative_epsilon/max(abs(Relative_epsilon));
+%% 绘制相对介电常数分布
+
+% 将一维结果恢复为二维矩阵
+Relative_epsilon_img = reshape(Relative_epsilon, size(X));
+
+% 圆形区域外不显示
+Relative_epsilon_img(X.^2 + Y.^2 > 1) = NaN;
+
+figure;
+
+pcolor(X, Y, Relative_epsilon_img);
+shading interp;          % 平滑显示
+axis equal;
+axis tight;
+
+colormap(jet);
+colorbar;
+
+xlabel('x');
+ylabel('y');
+title('Reconstructed Relative Permittivity');
